@@ -1,0 +1,89 @@
+name: Legacy File Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 部署环境
+        required: true
+        default: dev
+        type: choice
+        options: [dev, prod]
+
+env:
+  APP_DIR: /data/app/tk-clawer-api
+
+jobs:
+  # ── 部署到开发环境 ──
+  deploy-dev:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/develop' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'dev')
+    environment: development
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打包项目文件
+        run: tar -czf deploy.tar.gz apps config core scripts sql manage.py requirements.txt .env
+
+      - name: 传输到开发服务器
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.DEV_HOST }}
+          username: ${{ secrets.DEV_USER }}
+          password: ${{ secrets.DEV_PASSWORD }}
+          port: ${{ secrets.DEV_PORT || 22 }}
+          source: deploy.tar.gz
+          target: /tmp
+          use_insecure_cipher: true
+
+      - name: 解压并执行部署
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DEV_HOST }}
+          username: ${{ secrets.DEV_USER }}
+          password: ${{ secrets.DEV_PASSWORD }}
+          port: ${{ secrets.DEV_PORT || 22 }}
+          use_insecure_cipher: true
+          script: |
+            mkdir -p ${{ env.APP_DIR }}
+            tar -xzf /tmp/deploy.tar.gz -C ${{ env.APP_DIR }}
+            rm -f /tmp/deploy.tar.gz
+            chmod +x ${{ env.APP_DIR }}/scripts/*.sh
+            cd ${{ env.APP_DIR }} && bash scripts/deploy.sh dev
+
+  # ── 部署到生产环境 ──
+  deploy-prod:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'prod')
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打包项目文件
+        run: tar -czf deploy.tar.gz apps config core scripts sql manage.py requirements.txt .env
+
+      - name: 传输到生产服务器
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.PROD_HOST }}
+          username: ${{ secrets.PROD_USER }}
+          password: ${{ secrets.PROD_PASSWORD }}
+          port: ${{ secrets.PROD_PORT || 22 }}
+          source: deploy.tar.gz
+          target: /tmp
+          use_insecure_cipher: true
+
+      - name: 解压并执行部署
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.PROD_HOST }}
+          username: ${{ secrets.PROD_USER }}
+          password: ${{ secrets.PROD_PASSWORD }}
+          port: ${{ secrets.PROD_PORT || 22 }}
+          use_insecure_cipher: true
+          script: |
+            mkdir -p ${{ env.APP_DIR }}
+            tar -xzf /tmp/deploy.tar.gz -C ${{ env.APP_DIR }}
+            rm -f /tmp/deploy.tar.gz
+            chmod +x ${{ env.APP_DIR }}/scripts/*.sh
+            cd ${{ env.APP_DIR }} && bash scripts/deploy.sh prod

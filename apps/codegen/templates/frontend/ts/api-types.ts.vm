@@ -1,0 +1,23 @@
+export interface ${entityName}Item {
+  id?: string | number;
+#foreach($fieldConfig in $fieldConfigs)
+  ${fieldConfig.fieldName}?: unknown;
+#end
+}
+
+export interface ${entityName}Form {
+  id?: string | number;
+#foreach($fieldConfig in $fieldConfigs)
+  ${fieldConfig.fieldName}?: unknown;
+#end
+}
+
+export interface ${entityName}QueryParams {
+  pageNum?: number;
+  pageSize?: number;
+#foreach($fieldConfig in $fieldConfigs)
+  #if($fieldConfig.isShowInQuery == 1)
+  ${fieldConfig.fieldName}?: unknown;
+  #end
+#end
+}

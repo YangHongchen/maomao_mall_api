@@ -1,0 +1,87 @@
+import request from "@/utils/request";
+
+export interface ${entityName}Item {
+  id?: string | number;
+#foreach($fieldConfig in $fieldConfigs)
+  ${fieldConfig.fieldName}?: unknown;
+#end
+}
+
+export interface ${entityName}Form {
+  id?: string | number;
+#foreach($fieldConfig in $fieldConfigs)
+  ${fieldConfig.fieldName}?: unknown;
+#end
+}
+
+export interface ${entityName}QueryParams {
+  pageNum?: number;
+  pageSize?: number;
+#foreach($fieldConfig in $fieldConfigs)
+  #if($fieldConfig.isShowInQuery == 1)
+  ${fieldConfig.fieldName}?: unknown;
+  #end
+#end
+}
+
+const ${entityUpperSnake}_BASE_URL = "/api/v1/${entityKebab}";
+
+const ${entityName}API = {
+  /** 获取${businessName}分页数据 */
+  getPage(queryParams: ${entityName}QueryParams) {
+    return request({
+      url: `${${entityUpperSnake}_BASE_URL}`,
+      method: "get",
+      params: queryParams,
+    });
+  },
+
+  /**
+   * 获取${businessName}表单数据
+   * @param id ${businessName}ID
+   */
+  getFormData(id: string | number) {
+    return request({
+      url: `${${entityUpperSnake}_BASE_URL}/${id}/form`,
+      method: "get",
+    });
+  },
+
+  /**
+   * 新增${businessName}
+   * @param data ${businessName}表单数据
+   */
+  create(data: ${entityName}Form) {
+    return request({
+      url: `${${entityUpperSnake}_BASE_URL}`,
+      method: "post",
+      data,
+    });
+  },
+
+  /**
+   * 更新${businessName}
+   * @param id ${businessName}ID
+   * @param data ${businessName}表单数据
+   */
+  update(id: string | number, data: ${entityName}Form) {
+    return request({
+      url: `${${entityUpperSnake}_BASE_URL}/${id}`,
+      method: "put",
+      data,
+    });
+  },
+
+  /**
+   * 批量删除${businessName}，多个以英文逗号分割
+   * @param ids ${businessName}ID字符串
+   */
+  deleteByIds(ids: string) {
+    return request({
+      url: `${${entityUpperSnake}_BASE_URL}/${ids}`,
+      method: "delete",
+    });
+  },
+};
+
+export default ${entityName}API;

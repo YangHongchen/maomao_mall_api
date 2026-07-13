@@ -1,0 +1,35 @@
+services:
+  web:
+    image: ${DOCKER_IMAGE:?DOCKER_IMAGE is required}
+    container_name: ${CONTAINER_NAME:-maomao-api-python-web}
+    env_file:
+      - .env
+    environment:
+      ENV: ${APP_ENV:-prod}
+      PYTHONPATH: /app
+      GUNICORN_WORKERS: ${GUNICORN_WORKERS:-4}
+      GUNICORN_THREADS: ${GUNICORN_THREADS:-2}
+      GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
+      GUNICORN_LOG_LEVEL: ${GUNICORN_LOG_LEVEL:-info}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-}
+      HEALTHCHECK_HOST: ${HEALTHCHECK_HOST:-localhost}
+      DB_WAIT_TIMEOUT: ${DB_WAIT_TIMEOUT:-60}
+      REDIS_WAIT_TIMEOUT: ${REDIS_WAIT_TIMEOUT:-60}
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+      - ./storage:/app/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H \"Host: $${HEALTHCHECK_HOST:-localhost}\" -H \"X-Forwarded-Proto: https\" http://127.0.0.1:8000/api/schema/ >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
+    networks:
+      - backend
+
+networks:
+  backend:
+    name: ${APP_NETWORK:-maomao-api-python-backend}
