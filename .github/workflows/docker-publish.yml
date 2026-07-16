@@ -1,22 +1,10 @@
-name: Docker Build And Deploy
+name: Docker Build And Deploy - Production
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   workflow_dispatch:
     inputs:
-      environment:
-        description: Deploy target
-        required: true
-        default: dev
-        type: choice
-        options: [dev, prod]
-      registry:
-        description: Image registry
-        required: true
-        default: ghcr
-        type: choice
-        options: [ghcr, dockerhub, aliyun]
       deploy:
         description: Deploy after image push
         required: true
@@ -25,7 +13,20 @@ on:
 
 env:
   IMAGE_NAME: maomao-api-python
-  DEFAULT_DEPLOY_DIR: /data/docker/maomao-api-python
+
+  # ===== 服务器连接信息 =====
+  HOST: ${{ secrets.PROD_HOST }}
+  USER: ${{ secrets.PROD_USER }}
+  PASSWORD: ${{ secrets.PROD_PASSWORD }}
+  PORT: ${{ secrets.PROD_PORT || '22' }}
+
+  # ===== 部署变量 =====
+  DEPLOY_DIR: ${{ vars.PROD_DEPLOY_DIR || '/data/docker/maomao-api-python' }}
+  HOST_PORT: ${{ vars.PROD_HOST_PORT || '8000' }}
+  API_PUBLIC_URL: ${{ vars.PROD_API_PUBLIC_URL }}
+  DOCKER_INSTALL_REGION: ${{ vars.PROD_DOCKER_INSTALL_REGION || 'domestic' }}
+  DOCKER_REGISTRY_MIRRORS: ${{ vars.PROD_DOCKER_REGISTRY_MIRRORS }}
+  DOCKER_IMAGE_PULL_CANDIDATES: ${{ vars.PROD_DOCKER_IMAGE_PULL_CANDIDATES }}
 
 jobs:
   build-and-push:
@@ -37,93 +38,36 @@ jobs:
       image: ${{ steps.vars.outputs.image }}
       image_tag: ${{ steps.vars.outputs.image_tag }}
       image_full: ${{ steps.vars.outputs.image_full }}
-      target_env: ${{ steps.vars.outputs.target_env }}
-      registry_host: ${{ steps.vars.outputs.registry_host }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Resolve image and deployment variables
+      - name: Resolve image variables
         id: vars
         shell: bash
-        env:
-          REGISTRY_INPUT: ${{ github.event.inputs.registry || 'ghcr' }}
-          ENV_INPUT: ${{ github.event.inputs.environment || '' }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          ALIYUN_REGISTRY: ${{ secrets.ALIYUN_REGISTRY }}
-          ALIYUN_NAMESPACE: ${{ secrets.ALIYUN_NAMESPACE }}
         run: |
           set -euo pipefail
 
           owner_lc="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           sha_short="${GITHUB_SHA::7}"
 
-          if [ -n "$ENV_INPUT" ]; then
-            target_env="$ENV_INPUT"
-          elif [ "$GITHUB_REF_NAME" = "main" ]; then
-            target_env="prod"
-          else
-            target_env="dev"
-          fi
+          image="ghcr.io/${owner_lc}/${IMAGE_NAME}"
+          image_tag="prod-${sha_short}"
 
-          case "$REGISTRY_INPUT" in
-            dockerhub)
-              [ -n "$DOCKERHUB_USERNAME" ] || { echo "DOCKERHUB_USERNAME secret is required"; exit 1; }
-              image="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
-              registry_host="docker.io"
-              ;;
-            aliyun)
-              [ -n "$ALIYUN_REGISTRY" ] || { echo "ALIYUN_REGISTRY secret is required"; exit 1; }
-              [ -n "$ALIYUN_NAMESPACE" ] || { echo "ALIYUN_NAMESPACE secret is required"; exit 1; }
-              image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
-              registry_host="$ALIYUN_REGISTRY"
-              ;;
-            ghcr)
-              image="ghcr.io/${owner_lc}/${IMAGE_NAME}"
-              registry_host="ghcr.io"
-              ;;
-            *)
-              echo "Unsupported registry: $REGISTRY_INPUT"
-              exit 1
-              ;;
-          esac
-
-          image_tag="${target_env}-${sha_short}"
-          latest_tag="${target_env}-latest"
-
-          echo "target_env=${target_env}" >> "$GITHUB_OUTPUT"
           echo "image=${image}" >> "$GITHUB_OUTPUT"
           echo "image_tag=${image_tag}" >> "$GITHUB_OUTPUT"
-          echo "latest_tag=${latest_tag}" >> "$GITHUB_OUTPUT"
           echo "image_full=${image}:${image_tag}" >> "$GITHUB_OUTPUT"
-          echo "registry_host=${registry_host}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Login to GHCR
-        if: ${{ (github.event.inputs.registry || 'ghcr') == 'ghcr' }}
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Docker Hub
-        if: ${{ github.event.inputs.registry == 'dockerhub' }}
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Login to Aliyun ACR
-        if: ${{ github.event.inputs.registry == 'aliyun' }}
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ secrets.ALIYUN_REGISTRY }}
-          username: ${{ secrets.ALIYUN_ACR_USERNAME }}
-          password: ${{ secrets.ALIYUN_ACR_PASSWORD }}
 
       - name: Build and push image
         uses: docker/build-push-action@v6
@@ -134,7 +78,7 @@ jobs:
           platforms: linux/amd64
           tags: |
             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.image_tag }}
-            ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.latest_tag }}
+            ${{ steps.vars.outputs.image }}:prod-latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -145,66 +89,12 @@ jobs:
         run: |
           echo "Image pushed:" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.image_tag }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.latest_tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`${{ steps.vars.outputs.image }}:prod-latest\`" >> "$GITHUB_STEP_SUMMARY"
 
-  deploy-dev:
+  deploy:
     needs: build-and-push
     runs-on: ubuntu-latest
-    if: ${{ needs.build-and-push.outputs.target_env == 'dev' && (github.event_name == 'push' || github.event.inputs.deploy == true || github.event.inputs.deploy == 'true') }}
-    environment: development
-
-    steps:
-      - name: Checkout deploy files
-        uses: actions/checkout@v4
-
-      - name: Package deploy files
-        run: tar -czf docker-deploy.tar.gz docker-compose.prod.yml scripts/deploy_docker.sh .env.production.example
-
-      - name: Upload deploy files
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.DEV_HOST }}
-          username: ${{ secrets.DEV_USER }}
-          password: ${{ secrets.DEV_PASSWORD }}
-          key: ${{ secrets.DEV_SSH_KEY }}
-          port: ${{ secrets.DEV_PORT || 22 }}
-          source: docker-deploy.tar.gz
-          target: /tmp/maomao-api-python-docker
-
-      - name: Deploy on server
-        uses: appleboy/ssh-action@v1.0.3
-        env:
-          SOURCE_DIR: /tmp/maomao-api-python-docker/release
-          DEPLOY_DIR: ${{ vars.DEV_DEPLOY_DIR || env.DEFAULT_DEPLOY_DIR }}
-          APP_ENV: dev
-          HOST_PORT: ${{ vars.DEV_HOST_PORT || '8000' }}
-          API_PUBLIC_URL: ${{ vars.DEV_API_PUBLIC_URL }}
-          DOCKER_IMAGE: ${{ needs.build-and-push.outputs.image_full }}
-          DOCKER_REGISTRY: ${{ needs.build-and-push.outputs.registry_host }}
-          DOCKER_REGISTRY_USERNAME: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
-          DOCKER_REGISTRY_PASSWORD: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
-          DOCKER_INSTALL_REGION: ${{ vars.DEV_DOCKER_INSTALL_REGION || 'domestic' }}
-          DOCKER_REGISTRY_MIRRORS: ${{ vars.DEV_DOCKER_REGISTRY_MIRRORS }}
-          DOCKER_IMAGE_PULL_CANDIDATES: ${{ vars.DEV_DOCKER_IMAGE_PULL_CANDIDATES }}
-        with:
-          host: ${{ secrets.DEV_HOST }}
-          username: ${{ secrets.DEV_USER }}
-          password: ${{ secrets.DEV_PASSWORD }}
-          key: ${{ secrets.DEV_SSH_KEY }}
-          port: ${{ secrets.DEV_PORT || 22 }}
-          envs: SOURCE_DIR,DEPLOY_DIR,APP_ENV,HOST_PORT,API_PUBLIC_URL,DOCKER_IMAGE,DOCKER_REGISTRY,DOCKER_REGISTRY_USERNAME,DOCKER_REGISTRY_PASSWORD,DOCKER_INSTALL_REGION,DOCKER_REGISTRY_MIRRORS,DOCKER_IMAGE_PULL_CANDIDATES
-          script: |
-            set -e
-            rm -rf "$SOURCE_DIR"
-            mkdir -p "$SOURCE_DIR"
-            tar -xzf /tmp/maomao-api-python-docker/docker-deploy.tar.gz -C "$SOURCE_DIR"
-            bash "$SOURCE_DIR/scripts/deploy_docker.sh"
-            rm -rf /tmp/maomao-api-python-docker
-
-  deploy-prod:
-    needs: build-and-push
-    runs-on: ubuntu-latest
-    if: ${{ needs.build-and-push.outputs.target_env == 'prod' && (github.event_name == 'push' || github.event.inputs.deploy == true || github.event.inputs.deploy == 'true') }}
+    if: ${{ github.event_name == 'push' || github.event.inputs.deploy == true || github.event.inputs.deploy == 'true' }}
     environment: production
 
     steps:
@@ -217,11 +107,10 @@ jobs:
       - name: Upload deploy files
         uses: appleboy/scp-action@v0.1.7
         with:
-          host: ${{ secrets.PROD_HOST }}
-          username: ${{ secrets.PROD_USER }}
-          password: ${{ secrets.PROD_PASSWORD }}
-          key: ${{ secrets.PROD_SSH_KEY }}
-          port: ${{ secrets.PROD_PORT || 22 }}
+          host: ${{ env.HOST }}
+          username: ${{ env.USER }}
+          password: ${{ env.PASSWORD }}
+          port: ${{ env.PORT }}
           source: docker-deploy.tar.gz
           target: /tmp/maomao-api-python-docker
 
@@ -229,24 +118,21 @@ jobs:
         uses: appleboy/ssh-action@v1.0.3
         env:
           SOURCE_DIR: /tmp/maomao-api-python-docker/release
-          DEPLOY_DIR: ${{ vars.PROD_DEPLOY_DIR || env.DEFAULT_DEPLOY_DIR }}
+          DEPLOY_DIR: ${{ env.DEPLOY_DIR }}
           APP_ENV: prod
-          HOST_PORT: ${{ vars.PROD_HOST_PORT || '8000' }}
-          API_PUBLIC_URL: ${{ vars.PROD_API_PUBLIC_URL }}
+          HOST_PORT: ${{ env.HOST_PORT }}
+          API_PUBLIC_URL: ${{ env.API_PUBLIC_URL }}
           DOCKER_IMAGE: ${{ needs.build-and-push.outputs.image_full }}
-          DOCKER_REGISTRY: ${{ needs.build-and-push.outputs.registry_host }}
-          DOCKER_REGISTRY_USERNAME: ${{ secrets.DOCKER_REGISTRY_USERNAME }}
-          DOCKER_REGISTRY_PASSWORD: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
-          DOCKER_INSTALL_REGION: ${{ vars.PROD_DOCKER_INSTALL_REGION || 'domestic' }}
-          DOCKER_REGISTRY_MIRRORS: ${{ vars.PROD_DOCKER_REGISTRY_MIRRORS }}
-          DOCKER_IMAGE_PULL_CANDIDATES: ${{ vars.PROD_DOCKER_IMAGE_PULL_CANDIDATES }}
+          DOCKER_REGISTRY: ghcr.io
+          DOCKER_INSTALL_REGION: ${{ env.DOCKER_INSTALL_REGION }}
+          DOCKER_REGISTRY_MIRRORS: ${{ env.DOCKER_REGISTRY_MIRRORS }}
+          DOCKER_IMAGE_PULL_CANDIDATES: ${{ env.DOCKER_IMAGE_PULL_CANDIDATES }}
         with:
-          host: ${{ secrets.PROD_HOST }}
-          username: ${{ secrets.PROD_USER }}
-          password: ${{ secrets.PROD_PASSWORD }}
-          key: ${{ secrets.PROD_SSH_KEY }}
-          port: ${{ secrets.PROD_PORT || 22 }}
-          envs: SOURCE_DIR,DEPLOY_DIR,APP_ENV,HOST_PORT,API_PUBLIC_URL,DOCKER_IMAGE,DOCKER_REGISTRY,DOCKER_REGISTRY_USERNAME,DOCKER_REGISTRY_PASSWORD,DOCKER_INSTALL_REGION,DOCKER_REGISTRY_MIRRORS,DOCKER_IMAGE_PULL_CANDIDATES
+          host: ${{ env.HOST }}
+          username: ${{ env.USER }}
+          password: ${{ env.PASSWORD }}
+          port: ${{ env.PORT }}
+          envs: SOURCE_DIR,DEPLOY_DIR,APP_ENV,HOST_PORT,API_PUBLIC_URL,DOCKER_IMAGE,DOCKER_REGISTRY,DOCKER_INSTALL_REGION,DOCKER_REGISTRY_MIRRORS,DOCKER_IMAGE_PULL_CANDIDATES
           script: |
             set -e
             rm -rf "$SOURCE_DIR"
