@@ -273,12 +273,7 @@ ensure_env_file() {
     if [ -f "$ENV_FILE" ]; then
         return
     fi
-
-    run_sudo mkdir -p "$DEPLOY_DIR"
-    if [ -f "$SOURCE_DIR/.env.production.example" ]; then
-        run_sudo cp "$SOURCE_DIR/.env.production.example" "$ENV_FILE"
-    fi
-    die "Missing $ENV_FILE. Fill it on the server, then rerun this script."
+    die "Missing $ENV_FILE. The .env file should be deployed from the repository."
 }
 
 validate_env_file() {
@@ -343,8 +338,8 @@ prepare_deploy_dir() {
 
     run_sudo cp "$SOURCE_DIR/$COMPOSE_FILE" "$DEPLOY_DIR/$COMPOSE_FILE"
     run_sudo cp "$SCRIPT_DIR/deploy_docker.sh" "$DEPLOY_DIR/scripts/deploy_docker.sh"
-    if [ -f "$SOURCE_DIR/.env.production.example" ]; then
-        run_sudo cp "$SOURCE_DIR/.env.production.example" "$DEPLOY_DIR/.env.production.example"
+    if [ -f "$SOURCE_DIR/.env" ]; then
+        run_sudo cp "$SOURCE_DIR/.env" "$DEPLOY_DIR/.env"
     fi
 
     # Copy nginx config
