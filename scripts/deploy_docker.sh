@@ -18,6 +18,9 @@ API_PUBLIC_URL=${API_PUBLIC_URL:-}
 HEALTHCHECK_PATH=${HEALTHCHECK_PATH:-/api/schema/}
 HEALTHCHECK_HOST=${HEALTHCHECK_HOST:-}
 
+DOMAIN=${DOMAIN:-}
+SSL_EMAIL=${SSL_EMAIL:-}
+
 DOCKER_IMAGE=${DOCKER_IMAGE:-}
 DOCKER_IMAGE_PULL_CANDIDATES=${DOCKER_IMAGE_PULL_CANDIDATES:-}
 DOCKER_REGISTRY=${DOCKER_REGISTRY:-}
@@ -331,6 +334,8 @@ validate_env_file() {
 prepare_deploy_dir() {
     require_file "$SOURCE_DIR/$COMPOSE_FILE"
     run_sudo mkdir -p "$DEPLOY_DIR" "$DEPLOY_DIR/logs" "$DEPLOY_DIR/storage" "$DEPLOY_DIR/scripts" "$BACKUP_DIR"
+    run_sudo mkdir -p "$DEPLOY_DIR/nginx" "$DEPLOY_DIR/certbot/www" "$DEPLOY_DIR/certbot/conf"
+    run_sudo mkdir -p "$DEPLOY_DIR/nginx/certs"
 
     if [ -f "$DEPLOY_DIR/$COMPOSE_FILE" ]; then
         run_sudo cp "$DEPLOY_DIR/$COMPOSE_FILE" "$BACKUP_DIR/$COMPOSE_FILE.$(date +%Y%m%d%H%M%S).bak" || true
@@ -340,6 +345,13 @@ prepare_deploy_dir() {
     run_sudo cp "$SCRIPT_DIR/deploy_docker.sh" "$DEPLOY_DIR/scripts/deploy_docker.sh"
     if [ -f "$SOURCE_DIR/.env.production.example" ]; then
         run_sudo cp "$SOURCE_DIR/.env.production.example" "$DEPLOY_DIR/.env.production.example"
+    fi
+
+    # Copy nginx config
+    if [ -d "$SOURCE_DIR/nginx" ]; then
+        run_sudo cp "$SOURCE_DIR/nginx/nginx.conf.template" "$DEPLOY_DIR/nginx/nginx.conf.template"
+        run_sudo cp "$SOURCE_DIR/nginx/start.sh" "$DEPLOY_DIR/nginx/start.sh"
+        run_sudo chmod +x "$DEPLOY_DIR/nginx/start.sh"
     fi
 }
 
@@ -445,11 +457,17 @@ infer_healthcheck_host() {
 wait_for_app() {
     local host url i
     host=$(infer_healthcheck_host)
-    url="http://127.0.0.1:$HOST_PORT$HEALTHCHECK_PATH"
-    echo "Waiting for app: $url (Host: $host)"
+    # Check via nginx on port 80 with Host header (ACME path won't redirect)
+    # For the actual health check, use docker exec into the web container
+    local container_name="${CONTAINER_NAME:-maomao-api-python-web}"
+    echo "Waiting for app to be healthy..."
+
     for i in $(seq 1 40); do
-        if curl -fsS -H "Host: $host" -H "X-Forwarded-Proto: https" "$url" >/dev/null 2>&1; then
-            echo "Docker deploy success: $url"
+        if run_sudo docker exec "$container_name" curl -fsS http://127.0.0.1:8000/api/schema/ >/dev/null 2>&1; then
+            echo "Docker deploy success!"
+            if [ -n "$DOMAIN" ]; then
+                echo "API URL: https://$DOMAIN"
+            fi
             local api_url
             api_url="${API_PUBLIC_URL:-$(get_env_value API_PUBLIC_URL || true)}"
             if [ -n "$api_url" ]; then
@@ -465,6 +483,71 @@ wait_for_app() {
     compose_cmd --env-file "$ENV_FILE" -p "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" ps || true
     compose_cmd --env-file "$ENV_FILE" -p "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" logs --tail=120 || true
     exit 1
+}
+
+setup_ssl() {
+    [ -n "$DOMAIN" ] || { echo "DOMAIN not set, skipping SSL"; return 0; }
+    [ -n "$SSL_EMAIL" ] || { echo "SSL_EMAIL not set, skipping SSL"; return 0; }
+
+    local cert_path="$DEPLOY_DIR/certbot/conf/live/$DOMAIN/fullchain.pem"
+    local nginx_cert="$DEPLOY_DIR/nginx/certs/fullchain.pem"
+    local nginx_key="$DEPLOY_DIR/nginx/certs/privkey.pem"
+
+    if [ -f "$cert_path" ]; then
+        echo "SSL certificate already exists for $DOMAIN, renewing..."
+        run_sudo docker run --rm \
+            -v "$DEPLOY_DIR/certbot/www:/var/www/certbot" \
+            -v "$DEPLOY_DIR/certbot/conf:/etc/letsencrypt" \
+            certbot/certbot:latest renew --webroot -w /var/www/certbot --quiet || true
+        # Sync renewed certs to nginx
+        run_sudo cp "$cert_path" "$nginx_cert"
+        run_sudo cp "$DEPLOY_DIR/certbot/conf/live/$DOMAIN/privkey.pem" "$nginx_key"
+        run_sudo docker compose -f "$DEPLOY_DIR/$COMPOSE_FILE" exec -T nginx nginx -s reload 2>/dev/null || true
+        setup_cert_renewal_cron
+        return
+    fi
+
+    echo "Obtaining SSL certificate for $DOMAIN..."
+    echo "Make sure DNS for $DOMAIN points to this server and port 80 is open."
+
+    # Use webroot mode — nginx must be running and serving /.well-known/acme-challenge/
+    run_sudo docker run --rm \
+        -v "$DEPLOY_DIR/certbot/www:/var/www/certbot" \
+        -v "$DEPLOY_DIR/certbot/conf:/etc/letsencrypt" \
+        certbot/certbot:latest certonly --webroot \
+        -w /var/www/certbot \
+        -d "$DOMAIN" \
+        --email "$SSL_EMAIL" \
+        --agree-tos \
+        --non-interactive \
+        --quiet
+
+    if [ -f "$cert_path" ]; then
+        echo "SSL certificate obtained successfully for $DOMAIN"
+        # Copy real certs to nginx, replacing temp self-signed ones
+        run_sudo cp "$cert_path" "$nginx_cert"
+        run_sudo cp "$DEPLOY_DIR/certbot/conf/live/$DOMAIN/privkey.pem" "$nginx_key"
+        run_sudo docker compose -f "$DEPLOY_DIR/$COMPOSE_FILE" exec -T nginx nginx -s reload 2>/dev/null || true
+        setup_cert_renewal_cron
+    else
+        echo "WARN: Failed to obtain SSL certificate for $DOMAIN. Check DNS resolution and port 80 accessibility."
+    fi
+}
+
+setup_cert_renewal_cron() {
+    [ -n "$DOMAIN" ] || return 0
+
+    local cron_file="/etc/cron.d/maomao-api-python-cert"
+    local cert_path="$DEPLOY_DIR/certbot/conf/live/$DOMAIN/fullchain.pem"
+    local nginx_cert="$DEPLOY_DIR/nginx/certs/fullchain.pem"
+    local nginx_key="$DEPLOY_DIR/nginx/certs/privkey.pem"
+
+    # 每日凌晨3点将证书同步到 nginx 目录并 reload
+    run_sudo tee "$cron_file" > /dev/null <<CRONEOF
+# Daily: sync Let's Encrypt certs to nginx and reload
+0 3 * * * root cp $cert_path $nginx_cert && cp ${DEPLOY_DIR}/certbot/conf/live/$DOMAIN/privkey.pem $nginx_key && cd $DEPLOY_DIR && docker compose -f $COMPOSE_FILE exec -T nginx nginx -s reload >/dev/null 2>&1
+CRONEOF
+    echo "SSL auto-renewal cron installed ($cron_file)"
 }
 
 cleanup() {
@@ -484,14 +567,16 @@ ensure_env_file
 validate_env_file
 prepare_deploy_dir
 docker_login_if_needed
-ensure_host_port_available
 ensure_image
 
 echo "Start Docker Compose project: $COMPOSE_PROJECT_NAME"
 cd "$DEPLOY_DIR"
-HEALTHCHECK_HOST=$(infer_healthcheck_host)
-export DOCKER_IMAGE APP_ENV HOST_PORT APP_NETWORK CONTAINER_NAME API_PUBLIC_URL HEALTHCHECK_HOST
+export DOCKER_IMAGE APP_ENV HOST_PORT APP_NETWORK CONTAINER_NAME API_PUBLIC_URL DOMAIN
 compose_cmd --env-file "$ENV_FILE" -p "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" up -d --remove-orphans
+
+# 首次获取 SSL 证书（如有配置域名）
+setup_ssl
+
 wait_for_app
 
 echo "Clean old Docker images (older than ${KEEP_IMAGE_HOURS}h)"
