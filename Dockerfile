@@ -53,7 +53,7 @@ EXPOSE 8000
 
 # 健康检查。Compose 会传入 HEALTHCHECK_HOST，避免生产 ALLOWED_HOSTS 导致误报。
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=5 \
-    CMD-SHELL "curl -fsS -H \"Host: ${HEALTHCHECK_HOST:-localhost}\" -H \"X-Forwarded-Proto: https\" http://127.0.0.1:8000/api/schema/ >/dev/null || exit 1"
+    CMD curl -fsS -H "Host: ${HEALTHCHECK_HOST:-localhost}" -H "X-Forwarded-Proto: https" http://127.0.0.1:8000/api/schema/ >/dev/null || exit 1
 
 # 启动脚本
 COPY --chown=django:django scripts/docker-entrypoint.sh /docker-entrypoint.sh
