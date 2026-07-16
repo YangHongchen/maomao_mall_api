@@ -273,7 +273,7 @@ ensure_env_file() {
     if [ -f "$ENV_FILE" ]; then
         return
     fi
-    die "Missing $ENV_FILE. The .env file should be deployed from the repository."
+    die "Missing $ENV_FILE. Make sure .env.production.example is committed to the repository."
 }
 
 validate_env_file() {
@@ -331,6 +331,7 @@ prepare_deploy_dir() {
     run_sudo mkdir -p "$DEPLOY_DIR" "$DEPLOY_DIR/logs" "$DEPLOY_DIR/storage" "$DEPLOY_DIR/scripts" "$BACKUP_DIR"
     run_sudo mkdir -p "$DEPLOY_DIR/nginx" "$DEPLOY_DIR/certbot/www" "$DEPLOY_DIR/certbot/conf"
     run_sudo mkdir -p "$DEPLOY_DIR/nginx/certs"
+    run_sudo mkdir -p "$DEPLOY_DIR/mysql/conf.d"
 
     if [ -f "$DEPLOY_DIR/$COMPOSE_FILE" ]; then
         run_sudo cp "$DEPLOY_DIR/$COMPOSE_FILE" "$BACKUP_DIR/$COMPOSE_FILE.$(date +%Y%m%d%H%M%S).bak" || true
@@ -338,8 +339,8 @@ prepare_deploy_dir() {
 
     run_sudo cp "$SOURCE_DIR/$COMPOSE_FILE" "$DEPLOY_DIR/$COMPOSE_FILE"
     run_sudo cp "$SCRIPT_DIR/deploy_docker.sh" "$DEPLOY_DIR/scripts/deploy_docker.sh"
-    if [ -f "$SOURCE_DIR/.env" ]; then
-        run_sudo cp "$SOURCE_DIR/.env" "$DEPLOY_DIR/.env"
+    if [ -f "$SOURCE_DIR/.env.production.example" ]; then
+        run_sudo cp "$SOURCE_DIR/.env.production.example" "$DEPLOY_DIR/.env"
     fi
 
     # Copy nginx config
